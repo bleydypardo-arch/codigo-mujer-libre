@@ -230,7 +230,7 @@ const GROUPS = [
   ["tools", ["settings", "ai"]]
 ];
 // Content admins get only the content tabs. Full admins keep every tab exactly as before.
-const PEOPLE_TABS = ["community", "memories", "polls", "messages", "users", "ai", "reports"];
+const PEOPLE_TABS = ["community", "memories", "polls", "messages", "users", "ai", "reports", "visits"];
 const EXTRA = {};   // tabs added by admin-content.js: key -> { group, render, label: {es,en} }
 const allowedTabs = () => [...TABS, ...Object.keys(EXTRA)].filter(k => C.isAdmin() || !PEOPLE_TABS.includes(k));
 function groupsFor() {
@@ -993,6 +993,16 @@ const WELCOME = {
   en: (n, url) => "Hi " + n + " 💛🌸 You've been approved for Código Mujer Libre! Welcome to the community.\n\nLog in here with the email and password you created when you signed up:\n" + url + "\n\nSave this link or add it to your phone's home screen to get in quickly. If you have any questions, message me here.\n— Código Mujer Libre"
 };
 // WhatsApp needs the country code. A "+" number is used as typed; a 10-digit number is assumed to be US (+1).
+// Mensaje sugerido para escribirle por WhatsApp (Jazz lo puede editar antes de enviar). Sin enlace: ella ya tiene su cuenta.
+function waText(u) {
+  const n = String((u && u.first_name) || "").trim().split(/\s+/)[0];
+  const nm = n ? n.charAt(0).toUpperCase() + n.slice(1).toLowerCase() : "";
+  const en = u && u.application && u.application.lang === "en";
+  const bog = /bogot/i.test(String((u && u.city) || ""));
+  if (en) return "Hi" + (nm ? " " + nm : "") + " \u{1F338} This is Jazz from C\u00f3digo ML. I'm so happy you're part of our community. Is there anything I can help you with?";
+  if (bog) return "Hola" + (nm ? " " + nm : "") + " \u{1F338} Soy Jazz, de C\u00f3digo ML. Hoy tienes una esfera esper\u00e1ndote \u{1F381} Entra cada d\u00eda, atr\u00e1pala y acumula tu ticket. El 15 de diciembre anunciamos a las ganadoras. \u00a1Ojal\u00e1 seas t\u00fa! \u{1F497}";
+  return "Hola" + (nm ? " " + nm : "") + " \u{1F338} Soy Jazz, de C\u00f3digo ML. Me alegra mucho que seas parte de nuestra comunidad. \u00bfEn qu\u00e9 te puedo ayudar?";
+}
 function waDigits(phone, city) {
   const raw = String(phone || "").trim();
   let d = raw.replace(/\D/g, "");
@@ -1028,7 +1038,7 @@ function applicationNode(u) {
   if (u.phone) {
     const digits = waDigits(u.phone, u.city);
     row(a("appPhone"), el("span", { text: u.phone }),
-      u.whatsapp === true && digits.length >= 7 ? el("a", { class: "app-wa", href: "https://wa.me/" + digits, target: "_blank", rel: "noopener noreferrer", text: "💬 " + a("appWa") })
+      u.whatsapp === true && digits.length >= 7 ? el("a", { class: "app-wa", href: "https://wa.me/" + digits + "?text=" + encodeURIComponent(waText(u)), target: "_blank", rel: "noopener noreferrer", text: "💬 " + a("appWa") })
         : u.whatsapp === false ? el("small", { class: "app-nowa", text: a("appNoWa") }) : null);
   }
   if (u.email) row(a("appEmail"), el("a", { href: "mailto:" + u.email, text: u.email }));
@@ -1083,7 +1093,7 @@ async function usersView() {
       if (u.approved && u.role === "member") {   // WhatsApp straight on her card (only if she said yes)
         const wd = waDigits(u.phone, u.city);
         item.appendChild(u.whatsapp === true && wd.length >= 7
-          ? el("div", { class: "actions" }, el("a", { class: "app-wa", href: "https://wa.me/" + wd, target: "_blank", rel: "noopener noreferrer", text: "💬 " + a("appWa") }))
+          ? el("div", { class: "actions" }, el("a", { class: "app-wa", href: "https://wa.me/" + wd + "?text=" + encodeURIComponent(waText(u)), target: "_blank", rel: "noopener noreferrer", text: "💬 " + a("appWa") }))
           : el("small", { class: "app-nowa", text: a(u.whatsapp === false ? "waRowNo" : "waRowUnknown") }));
       }
       const { box, hasAnswers } = applicationNode(u);
