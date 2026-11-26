@@ -13,6 +13,7 @@ const REPLY_TO = Deno.env.get("APPROVAL_REPLY_TO") ?? "hola@codigomujerlibre.com
 const APP_URL = Deno.env.get("APP_URL") ?? "https://bleydypardo-arch.github.io/codigo-mujer-libre/";
 const IMG_URL = Deno.env.get("APPROVAL_IMAGE_URL") ?? "https://bleydypardo-arch.github.io/codigo-mujer-libre/email/orchid-email.png";
 const MAX = 90;
+const COPY_TO = Deno.env.get("COPY_TO") ?? "codigomujerlibre@gmail.com"; // Jazz recibe una copia [Copia] de cada versión distinta que sale ese día
 const SPHERE_END = "2026-12-12"; // hasta este día (Bogotá) la esfera y el Gran Premio; después, impulso de tiendas virtuales
 const ORLANDO = ["orlando", "wintergarden", "clermont", "altamontesprings"]; // Orlando y alrededores: solo 2 correos por semana (lun y vie) mientras Jazz viaja
 const STORE_ES = "🛍️ ¿Tienes un negocio o conoces a una emprendedora? Aquí puede tener su tienda virtual. ¡Mira cómo se ve!";
@@ -180,6 +181,7 @@ Deno.serve(async (req) => {
   const sphereOn = today <= SPHERE_END;
   const promoDay = [1, 5].includes(dow); // Bogotá: solo lunes y viernes llevan el recuadro de promoción (esfera/concurso, luego tiendas); domingo y miércoles van con el mensaje normal
   let sent = 0, skipped = 0, failed = 0; const would: string[] = [];
+  const samples = new Map<string, { lang: "es" | "en"; kind: "note" | "bday"; v: Var; bogota: boolean; store: boolean }>();
   for (const p of ppl ?? []) {
     if (p.rejected || !p.email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(p.email)) { skipped++; continue; }
     if (p.notif_prefs?.email === false) { skipped++; continue; }
@@ -191,6 +193,8 @@ Deno.serve(async (req) => {
     if (sent >= MAX) break;
     const lang = p.application?.lang === "en" ? "en" : "es";
     const mail = render(lang, bday ? "bday" : "note", p.first_name ?? "", (lang === "en" ? VARS_EN : VARS)[dayIdx(today)], city === "bogota" && promoDay && sphereOn, city === "bogota" && promoDay && !sphereOn);
+    const sampleKey = `${lang}|${bday ? "b" : "n"}|${city === "bogota" && promoDay ? (sphereOn ? "s" : "t") : "-"}`;
+    if (!samples.has(sampleKey)) samples.set(sampleKey, { lang, kind: bday ? "bday" : "note", v: (lang === "en" ? VARS_EN : VARS)[dayIdx(today)], bogota: city === "bogota" && promoDay && sphereOn, store: city === "bogota" && promoDay && !sphereOn });
     if (body.dry) { would.push(`${p.first_name ?? ""} <${p.email}> ${bday ? "cumpleaños" : "mensaje"}${city === "bogota" && promoDay ? (sphereOn ? " +esfera" : " +tiendas") : ""}`); sent++; continue; }
     // Resend permite 10 envíos por segundo: espaciamos los correos y reintentamos si nos pide esperar (429).
     const payload = JSON.stringify({ from: FROM, to: [p.email], reply_to: REPLY_TO, subject: mail.subject, html: mail.html, text: mail.text,
@@ -206,5 +210,16 @@ Deno.serve(async (req) => {
     if (ok) sent++; else failed++;
     await sleep(350);
   }
-  return json({ ok: true, today, sendDay4, sendDay2, promoDay, sphereOn, dry: !!body.dry, sent, skipped, failed, would });
+  // Copia para Jazz: una por cada versión distinta enviada hoy (no cuenta en sent/failed).
+  let copies = 0;
+  if (!body.dry && !body.only && sent > 0) {
+    for (const [, x] of samples) {
+      const m = render(x.lang, x.kind, "Jazz", x.v, x.bogota, x.store);
+      const r = await fetch("https://api.resend.com/emails", { method: "POST", headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ from: FROM, to: [COPY_TO], subject: "[Copia] " + m.subject, html: m.html, text: m.text }) });
+      if (r.ok) copies++; else console.error("copy", r.status, (await r.text()).slice(0, 200));
+      await sleep(400);
+    }
+  }
+  return json({ ok: true, today, sendDay4, sendDay2, promoDay, sphereOn, dry: !!body.dry, sent, skipped, failed, copies, would });
 });
