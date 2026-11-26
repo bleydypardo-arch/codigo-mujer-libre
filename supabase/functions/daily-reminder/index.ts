@@ -17,6 +17,7 @@ const SPHERE_END = "2026-12-12"; // hasta este día (Bogotá) la esfera y el Gra
 const ORLANDO = ["orlando", "wintergarden", "clermont", "altamontesprings"]; // Orlando y alrededores: solo 2 correos por semana (lun y vie) mientras Jazz viaja
 const STORE_ES = "🛍️ ¿Tienes un negocio o conoces a una emprendedora? Aquí puede tener su tienda virtual. ¡Mira cómo se ve!";
 const STORE_EN = "🛍️ Do you have a business or know a woman entrepreneur? She can have her virtual store here. See how it looks!";
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { "Content-Type": "application/json" } });
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const ckey = (v: string) => String(v || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z]/g, "");
@@ -160,9 +161,16 @@ Deno.serve(async (req) => {
   const { data: sec } = await db.from("cron_secrets").select("value").eq("name", "daily_reminder").maybeSingle();
   const given = req.headers.get("x-cron-secret");
   if (!sec?.value || !given || given !== sec.value) return json({ error: "unauthorized" }, 401);
-  let body: { dry?: boolean; only?: string } = {};
+  let body: { dry?: boolean; only?: string; status?: boolean } = {};
   try { body = await req.json(); } catch { /* empty */ }
 
+  if (body.status) { // revisa en Resend cómo quedaron los últimos envíos (entregado, rebotado, spam)
+    const lr = await fetch("https://api.resend.com/emails?limit=100", { headers: { Authorization: `Bearer ${resendKey}` } });
+    const lj = await lr.json().catch(() => ({}));
+    const counts: Record<string, number> = {};
+    for (const e of (lj?.data ?? [])) counts[e.last_event ?? "?"] = (counts[e.last_event ?? "?"] ?? 0) + 1;
+    return json({ ok: lr.ok, ultimos: (lj?.data ?? []).length, por_estado: counts });
+  }
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Bogota" }).format(new Date()); // YYYY-MM-DD
   const [yy, mm, dd] = today.split("-").map(Number);
   const dow = new Date(Date.UTC(yy, mm - 1, dd)).getUTCDay(); // día de la semana en Bogotá: 0 domingo, 1 lunes, 3 miércoles, 5 viernes
@@ -184,10 +192,19 @@ Deno.serve(async (req) => {
     const lang = p.application?.lang === "en" ? "en" : "es";
     const mail = render(lang, bday ? "bday" : "note", p.first_name ?? "", (lang === "en" ? VARS_EN : VARS)[dayIdx(today)], city === "bogota" && promoDay && sphereOn, city === "bogota" && promoDay && !sphereOn);
     if (body.dry) { would.push(`${p.first_name ?? ""} <${p.email}> ${bday ? "cumpleaños" : "mensaje"}${city === "bogota" && promoDay ? (sphereOn ? " +esfera" : " +tiendas") : ""}`); sent++; continue; }
-    const r = await fetch("https://api.resend.com/emails", { method: "POST", headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ from: FROM, to: [p.email], reply_to: REPLY_TO, subject: mail.subject, html: mail.html, text: mail.text,
-        headers: { "List-Unsubscribe": `<mailto:${REPLY_TO}?subject=${encodeURIComponent("Cancelar avisos / Unsubscribe")}>` } }) });
-    if (r.ok) sent++; else { failed++; console.error("resend", r.status, (await r.text()).slice(0, 200)); }
+    // Resend permite 10 envíos por segundo: espaciamos los correos y reintentamos si nos pide esperar (429).
+    const payload = JSON.stringify({ from: FROM, to: [p.email], reply_to: REPLY_TO, subject: mail.subject, html: mail.html, text: mail.text,
+        headers: { "List-Unsubscribe": `<mailto:${REPLY_TO}?subject=${encodeURIComponent("Cancelar avisos / Unsubscribe")}>` } });
+    let ok = false;
+    for (let attempt = 0; attempt < 4 && !ok; attempt++) {
+      const r = await fetch("https://api.resend.com/emails", { method: "POST", headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" }, body: payload });
+      if (r.ok) { ok = true; break; }
+      const txt = (await r.text()).slice(0, 200);
+      if (r.status === 429 || r.status >= 500) { await sleep(1000 * (attempt + 1)); continue; }
+      console.error("resend", r.status, txt); break;
+    }
+    if (ok) sent++; else failed++;
+    await sleep(350);
   }
   return json({ ok: true, today, sendDay4, sendDay2, promoDay, sphereOn, dry: !!body.dry, sent, skipped, failed, would });
 });
